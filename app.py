@@ -1,62 +1,75 @@
 import streamlit as st
 import plotly.graph_objects as go
-from maquina_cnc import leer_gcode, puntos_linea, puntos_arco
+import pandas as pd
+from maquina_cnc import leer_gcode
 
-st.set_page_config(layout="wide")
+st.set_page_config(layout="wide", page_title="Simulador CNC Pro")
 st.title("Simulador CNC Web Pro")
 
-if 'comandos' not in st.session_state:
-    st.session_state.comandos = []
-    st.session_state.index = 0
-    st.session_state.trayectoria_dibujada = []
+if 'trayectoria' not in st.session_state: st.session_state.trayectoria = None
+if 'step' not in st.session_state: st.session_state.step = 0
 
-col_editor, col_viz = st.columns([1, 2])
+col1, col2 = st.columns([1, 3]) 
 
-with col_editor:
+with col1:
     st.subheader("Editor de Código G")
-    archivo_subido = st.file_uploader("Cargar archivo .nc o .gcode", type=['nc', 'gcode'])
+    # Cargador de archivos
+    archivo = st.file_uploader("Cargar archivo .nc o .gcode", type=['nc', 'gcode'])
+    # Editor de texto alargado
+    codigo = st.text_area("O pega tu G-code manualmente:", height=400)
     
-    with st.container(height=450):
-        valor_defecto = archivo_subido.read().decode("utf-8") if archivo_subido else ""
-        codigo_g = st.text_area("Editor", value=valor_defecto, height=430, label_visibility="collapsed")
+    # Lógica de carga
+    if st.button("Cargar Código"):
+        contenido_final = None
+        if archivo is not None:
+            contenido_final = archivo.getvalue().decode("utf-8")
+        elif codigo:
+            contenido_final = codigo
+            
+        if contenido_final:
+            st.session_state.trayectoria = leer_gcode(contenido_final)
+            st.session_state.step = 0
+            st.success("Código cargado")
+        else:
+            st.error("Sube un archivo o pega el código primero.")
+            
+    if st.button("Siguiente paso"): 
+        if st.session_state.trayectoria and st.session_state.step < len(st.session_state.trayectoria):
+            st.session_state.step += 1
+    if st.button("Reset"): st.session_state.step = 0
     
-    if st.button("Cargar Código", use_container_width=True):
-        st.session_state.comandos = leer_gcode(codigo_g)
-        st.session_state.index = 0
-        st.session_state.trayectoria_dibujada = []
+    if st.session_state.trayectoria and st.session_state.step > 0:
+        actual = st.session_state.trayectoria[st.session_state.step - 1]
+        df = pd.DataFrame({
+            "Eje": ["X", "Y", "Z"],
+            "Posición": [round(actual['x_fin'], 3), round(actual['y_fin'], 3), round(actual['z_fin'], 3)]
+        })
+        st.write("### Posición Actual:")
+        st.table(df)
 
-    sub_col1, sub_col2 = st.columns(2)
-    if sub_col1.button("Step (Siguiente)", use_container_width=True):
-        if st.session_state.index < len(st.session_state.comandos):
-            cmd = st.session_state.comandos[st.session_state.index]
-            pts = []
-            if cmd[0] == "rapido": pts = puntos_linea(cmd[1], cmd[2], "rapido")
-            elif cmd[0] == "linea": pts = puntos_linea(cmd[1], cmd[2], "corte")
-            elif cmd[0] == "arco": pts = puntos_arco(cmd[1], cmd[2], cmd[3], cmd[4])
-            
-            pts.append({'x': None, 'y': None, 'z': None, 'tipo': 'corte'})
-            st.session_state.trayectoria_dibujada.extend(pts)
-            st.session_state.index += 1
-            
-    if sub_col2.button("Reset", use_container_width=True):
-        st.session_state.trayectoria_dibujada = []
-        st.session_state.index = 0
-
-with col_viz:
+with col2:
     st.subheader("Visualización 3D")
-    if st.session_state.trayectoria_dibujada:
+    if st.session_state.trayectoria:
         fig = go.Figure()
-        cortes = [p for p in st.session_state.trayectoria_dibujada if p['tipo'] == 'corte']
-        rapidos = [p for p in st.session_state.trayectoria_dibujada if p['tipo'] == 'rapido']
+        for i in range(min(st.session_state.step, len(st.session_state.trayectoria))):
+            seg = st.session_state.trayectoria[i]
+            fig.add_trace(go.Scatter3d(
+                x=seg['x'], y=seg['y'], z=seg['z'],
+                mode='lines',
+                line=dict(color='blue' if seg['tipo'] == 'corte' else 'yellow', width=5, 
+                          dash='solid' if seg['tipo'] == 'corte' else 'dash'),
+                showlegend=False
+            ))
         
-        if cortes:
-            fig.add_trace(go.Scatter3d(x=[p['x'] for p in cortes], y=[p['y'] for p in cortes], z=[p['z'] for p in cortes],
-                                       mode='lines', line=dict(color='blue', width=5), name='Corte'))
-        if rapidos:
-            fig.add_trace(go.Scatter3d(x=[p['x'] for p in rapidos], y=[p['y'] for p in rapidos], z=[p['z'] for p in rapidos],
-                                       mode='lines', line=dict(color='orange', width=3, dash='dash'), name='Rápido'))
-
-        fig.update_layout(margin=dict(l=0,r=0,t=0,b=0), scene=dict(bgcolor='#111'))
-        st.plotly_chart(fig, use_container_width=True, key="grafico_cnc")
-    else:
-        st.info("Carga un código para visualizar la trayectoria.")
+        fig.update_layout(
+            margin=dict(l=0, r=0, b=0, t=0),
+            height=600, 
+            scene=dict(
+                xaxis=dict(range=[0, 80]), 
+                yaxis=dict(range=[0, 80]), 
+                zaxis=dict(range=[-20, 20]),
+                camera=dict(eye=dict(x=1.1, y=-1.1, z=0.8), up=dict(x=0, y=0, z=1)),
+                aspectmode='manual' 
+            )
+        )
+        st.plotly_chart(fig, use_container_width=True)
